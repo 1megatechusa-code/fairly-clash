@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#0B0B0F">
+<title>Fairly Clash · Producer</title>
+<link rel="stylesheet" href="style.css">
+<script src="config.js"></script>
+<script src="https://unpkg.com/@daily-co/daily-js@0.95.0/dist/daily.js" integrity="sha384-msLrigBS7qFvKNKkcY8NqTkfiQqYvj7h70XNgRJmxhUhmwx2RvQ5xehvzUwpdH/2" crossorigin="anonymous"></script>
+<script src="common.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <span class="brand"><span class="a">FAIRLY</span> <span class="b">CLASH</span></span>
+  <span class="title">Producer</span>
+  <span class="badge" id="badge">OFF AIR</span>
+</header>
+
+<div class="producer">
+  <main class="stage" id="stage">
+    <section class="tile a" id="tileA">
+      <video playsinline autoplay muted></video>
+      <div class="empty"><div class="avatar">A</div><span>Caller A not connected</span></div>
+      <span class="tag"><span class="name">Caller A</span><span class="mic-off">· muted</span></span>
+    </section>
+    <section class="tile b" id="tileB">
+      <video playsinline autoplay muted></video>
+      <div class="empty"><div class="avatar">B</div><span>Caller B not connected</span></div>
+      <span class="tag"><span class="name">Caller B</span><span class="mic-off">· muted</span></span>
+    </section>
+    <div class="overlay" id="joinScreen">
+      <div class="card">
+        <h1>Producer desk</h1>
+        <p>Open the control room. You'll see and hear both callers. Your referee mic starts off; your camera is never used.</p>
+        <button class="btn primary" id="joinBtn" type="button">Open control room</button>
+        <div class="err" id="err" role="alert"></div>
+      </div>
+    </div>
+  </main>
+
+  <div class="stat">
+    <div>Caller A<b id="statA">—</b></div>
+    <div>Caller B<b id="statB">—</b></div>
+    <div>Viewers<b id="statV">0</b></div>
+  </div>
+  <div class="warn hidden" id="dupWarn"></div>
+
+  <section class="section">
+    <h2>Show</h2>
+    <label class="hidden" for="titleInput">Episode title</label>
+    <input id="titleInput" maxlength="80" aria-label="Episode title">
+    <div class="row">
+      <button class="btn danger" id="goLiveBtn" type="button" disabled>Go Live</button>
+      <button class="btn" id="endBtn" type="button" disabled>End Show</button>
+    </div>
+    <p>Go Live shows the callers to viewers on the watch page. End Show takes them off air. Callers stay connected either way.</p>
+  </section>
+
+  <section class="section">
+    <h2>Referee mic</h2>
+    <p>Talk to both callers. Viewers hear you too while you're live.</p>
+    <button class="btn" id="micBtn" type="button" disabled>Turn mic on</button>
+  </section>
+
+  <section class="section">
+    <h2>YouTube Live (later phase)</h2>
+    <p>Not switched on yet. When it is, the YouTube stream key goes in here at show time and stays in this browser tab only. It is never saved in the website's code. The public YouTube video ID goes in config.js so the watch page shows the YouTube player.</p>
+  </section>
+</div>
+<div id="audio" hidden></div>
+
+<script>
+(function () {
+  "use strict";
+  const cfg = FC.cfg;
+  const $ = (id) => document.getElementById(id);
+  let call = null;
+  const state = JSON.parse(sessionStorage.getItem("fc-show-state") || "null") || { live: false, title: cfg.episodeTitle };
+  $("titleInput").value = state.title;
+
+  function stateMsg() { return { type: "fc-state", live: state.live, title: state.title }; }
+  function broadcast(to) {
+    sessionStorage.setItem("fc-show-state", JSON.stringify(state));
+    if (call && call.meetingState() === "joined-meeting") {
+      try { call.sendAppMessage(stateMsg(), to || "*"); } catch (e) {}
+    }
+    $("badge").textContent = state.live ? "LIVE" : "OFF AIR";
+    $("badge").classList.toggle("live", state.live);
+    $("goLiveBtn").disabled = !call || state.live;
+    $("endBtn").disabled = !call || !state.live;
+  }
+
+  function describe(p) {
+    if (!p) return "Not here";
+    const mic = FC.trackOf(p, "audio") ? "mic on" : "muted";
+    const cam = FC.trackOf(p, "video") ? "cam on" : "cam off";
+    return mic + " · " + cam;
+  }
+
+  function renderTile(tile, p, fallback) {
+    const video = tile.querySelector("video");
+    const has = p ? FC.setVideo(video, p) : (FC.setVideo(video, null), false);
+    video.classList.toggle("hidden", !has);
+    tile.querySelector(".empty").classList.toggle("hidden", has);
+    tile.querySelector(".empty span").textContent = p ? (p.user_name || fallback) + " · camera off" : fallback + " not connected";
+    tile.querySelector(".tag .name").textContent = (p && p.user_name) || fallback;
+    tile.querySelector(".tag").classList.toggle("muted", !!(p && !FC.trackOf(p, "audio")));
+  }
+
+  function render() {
+    if (!call) return;
+    const a = FC.seat(call, "A"), b = FC.seat(call, "B");
+    renderTile($("tileA"), a, cfg.callerAName);
+    renderTile($("tileB"), b, cfg.callerBName);
+    $("statA").textContent = describe(a);
+    $("statB").textContent = describe(b);
+    const all = Object.values(call.participants());
+    $("statV").textContent = all.filter((p) => FC.roleOf(p) === "viewer").length;
+    const dups = ["A", "B"].filter((r) => all.filter((p) => FC.roleOf(p) === r).length > 1);
+    $("dupWarn").classList.toggle("hidden", !dups.length);
+    $("dupWarn").textContent = dups.length ? "More than one person has the Caller " + dups.join(" and ") + " link open. Only the first to join is shown. Ask the extra one to leave." : "";
+    FC.syncAudio(call, $("audio"), (p) => { const r = FC.roleOf(p); return r === "A" || r === "B"; });
+    const micOn = call.localAudio();
+    $("micBtn").textContent = micOn ? "Turn mic off" : "Turn mic on";
+    $("micBtn").classList.toggle("danger", micOn);
+  }
+
+  $("joinBtn").addEventListener("click", async () => {
+    $("joinBtn").disabled = true;
+    $("joinBtn").textContent = "Connecting…";
+    $("err").textContent = "";
+    try {
+      call = FC.makeCall({ videoSource: false });
+      ["participant-joined", "participant-updated", "participant-left", "track-started", "track-stopped"].forEach((e) => call.on(e, render));
+      call.on("participant-joined", (ev) => broadcast(ev.participant.session_id));
+      call.on("app-message", (ev) => { if (ev.data && ev.data.type === "fc-hello") broadcast(ev.fromId); });
+      await call.join({ url: cfg.roomUrl, userName: "Producer", userData: { role: "producer" }, startVideoOff: true, startAudioOff: true });
+      $("joinScreen").classList.add("hidden");
+      $("micBtn").disabled = false;
+      broadcast();
+      setInterval(() => broadcast(), 10000); // late joiners always catch up
+      render();
+    } catch (e) {
+      $("err").textContent = FC.errorText(e);
+      $("joinBtn").disabled = false;
+      $("joinBtn").textContent = "Try again";
+      if (call) { try { await call.destroy(); } catch (x) {} call = null; }
+    }
+  });
+
+  $("goLiveBtn").addEventListener("click", () => {
+    if (!confirm("Go live? Viewers will see and hear both callers.")) return;
+    state.live = true; broadcast();
+  });
+  $("endBtn").addEventListener("click", () => {
+    if (!confirm("End the show? Viewers will see Off air.")) return;
+    state.live = false; broadcast();
+  });
+  $("titleInput").addEventListener("change", () => {
+    state.title = $("titleInput").value.trim() || cfg.episodeTitle; broadcast();
+  });
+  $("micBtn").addEventListener("click", () => { call.setLocalAudio(!call.localAudio()); render(); });
+  window.addEventListener("pagehide", () => { if (call) call.leave(); });
+})();
+</script>
+</body>
+</html>

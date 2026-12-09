@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0B0B0F">
+<meta name="description" content="Fairly Clash: two callers, one screen, live.">
+<title>Fairly Clash · Watch live</title>
+<link rel="stylesheet" href="style.css">
+<script src="config.js"></script>
+<script src="https://unpkg.com/@daily-co/daily-js@0.95.0/dist/daily.js" integrity="sha384-msLrigBS7qFvKNKkcY8NqTkfiQqYvj7h70XNgRJmxhUhmwx2RvQ5xehvzUwpdH/2" crossorigin="anonymous"></script>
+<script src="common.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <span class="brand"><span class="a">FAIRLY</span> <span class="b">CLASH</span></span>
+  <span class="title" id="title"></span>
+  <span class="badge" id="badge">OFF AIR</span>
+</header>
+
+<main class="stage" id="stage">
+  <section class="tile a" id="tileA">
+    <video playsinline autoplay muted></video>
+    <div class="empty"><div class="avatar">A</div><span>Caller A</span></div>
+    <span class="tag"><span class="name">Caller A</span><span class="mic-off">· muted</span></span>
+  </section>
+  <section class="tile b" id="tileB">
+    <video playsinline autoplay muted></video>
+    <div class="empty"><div class="avatar">B</div><span>Caller B</span></div>
+    <span class="tag"><span class="name">Caller B</span><span class="mic-off">· muted</span></span>
+  </section>
+
+  <div class="overlay" id="startScreen">
+    <div class="card">
+      <h1 id="startTitle">Fairly Clash</h1>
+      <p>Two callers. One screen. Live.</p>
+      <div class="warn hidden" id="echoWarn"><b>You're on the call in this browser.</b> Callers shouldn't open this page: your caller screen already shows the whole show, and watching here too causes echo.</div>
+      <p class="hidden" id="callerNote" style="font-size:13px">Are you one of the callers? Close this page and stay on your caller link.</p>
+      <button class="btn primary" id="watchBtn" type="button">Watch</button>
+      <div class="err" id="err" role="alert"></div>
+    </div>
+  </div>
+
+  <div class="overlay hidden" id="offAir">
+    <div class="card" style="text-align:center">
+      <h1>Off air</h1>
+      <p>The show will start soon. Keep this page open; it goes live on its own.</p>
+    </div>
+  </div>
+</main>
+<footer class="viewer-foot">Watch only. Viewers aren't seen or heard.</footer>
+<div id="audio" hidden></div>
+
+<script>
+(function () {
+  "use strict";
+  const cfg = FC.cfg;
+  const $ = (id) => document.getElementById(id);
+  $("title").textContent = cfg.episodeTitle;
+  $("startTitle").textContent = cfg.episodeTitle;
+  $("callerNote").classList.remove("hidden");
+
+  let call = null;
+  let live = false;
+  const subscribed = new Map(); // session_id -> JSON of current subscription
+
+  function checkEcho() {
+    const onCall = FC.isOnCallInThisBrowser();
+    $("echoWarn").classList.toggle("hidden", !onCall);
+    $("watchBtn").textContent = onCall ? "Watch anyway (sound off)" : "Watch";
+    return onCall;
+  }
+  checkEcho();
+  const echoTimer = setInterval(checkEcho, 2000);
+
+  // ---- Option 1 (later): YouTube Live embed ----
+  if (cfg.youtubeVideoId) {
+    $("watchBtn").addEventListener("click", () => {
+      const muted = checkEcho() ? 1 : 0;
+      clearInterval(echoTimer);
+      const id = encodeURIComponent(cfg.youtubeVideoId);
+      $("stage").outerHTML = '<main class="yt"><iframe src="https://www.youtube.com/embed/' + id +
+        '?autoplay=1&playsinline=1&mute=' + muted + '" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen title="Fairly Clash live"></iframe></main>';
+      $("badge").textContent = "LIVE"; $("badge").classList.add("live");
+    });
+    return;
+  }
+
+  // ---- Option 2 (now): watch-only through the Daily room ----
+  function want(p) {
+    if (!live) return false;
+    const r = FC.roleOf(p);
+    if (r === "A" || r === "B") {
+      const seat = FC.seat(call, r);
+      return seat && seat.session_id === p.session_id ? { audio: true, video: true } : false;
+    }
+    if (r === "producer") return { audio: true, video: false };
+    return false;
+  }
+
+  function syncSubscriptions() {
+    const updates = {};
+    for (const p of Object.values(call.participants())) {
+      if (p.local) continue;
+      const w = want(p);
+      const key = JSON.stringify(w);
+      if (subscribed.get(p.session_id) !== key) {
+        subscribed.set(p.session_id, key);
+        updates[p.session_id] = { setSubscribedTracks: w };
+      }
+    }
+    if (Object.keys(updates).length) call.updateParticipants(updates);
+  }
+
+  function renderTile(tile, p, fallback) {
+    const video = tile.querySelector("video");
+    const has = live && p ? FC.setVideo(video, p) : (FC.setVideo(video, null), false);
+    video.classList.toggle("hidden", !has);
+    tile.querySelector(".empty").classList.toggle("hidden", has);
+    tile.querySelector(".empty span").textContent = p ? (p.user_name || fallback) : fallback + " not connected";
+    tile.querySelector(".tag .name").textContent = (p && p.user_name) || fallback;
+    tile.querySelector(".tag").classList.toggle("muted", !!(p && live && p.tracks && p.tracks.audio && p.tracks.audio.state === "off"));
+  }
+
+  function render() {
+    if (!call) return;
+    syncSubscriptions();
+    renderTile($("tileA"), FC.seat(call, "A"), cfg.callerAName);
+    renderTile($("tileB"), FC.seat(call, "B"), cfg.callerBName);
+    if (!FC.isOnCallInThisBrowser()) {
+      FC.syncAudio(call, $("audio"), (p) => live && !!want(p));
+    } else {
+      $("audio").innerHTML = "";
+    }
+    $("offAir").classList.toggle("hidden", live);
+    $("badge").textContent = live ? "LIVE" : "OFF AIR";
+    $("badge").classList.toggle("live", live);
+  }
+
+  $("watchBtn").addEventListener("click", async () => {
+    $("watchBtn").disabled = true;
+    $("watchBtn").textContent = "Connecting…";
+    $("err").textContent = "";
+    try {
+      // Receive-only: no camera or microphone is ever requested on this page.
+      call = FC.makeCall({ subscribeToTracksAutomatically: false, videoSource: false, audioSource: false });
+      ["participant-joined", "participant-updated", "participant-left", "track-started", "track-stopped"].forEach((e) => call.on(e, render));
+      FC.listenState(call, (s) => {
+        live = s.live;
+        $("title").textContent = s.title;
+        render();
+      });
+      await call.join({ url: cfg.roomUrl, userName: "viewer", userData: { role: "viewer" }, startVideoOff: true, startAudioOff: true });
+      $("startScreen").classList.add("hidden");
+      FC.askForState(call);
+      render();
+    } catch (e) {
+      $("err").textContent = FC.errorText(e);
+      $("watchBtn").disabled = false;
+      $("watchBtn").textContent = "Try again";
+      if (call) { try { await call.destroy(); } catch (x) {} call = null; }
+    }
+  });
+  setInterval(() => { if (call) render(); }, 3000); // re-check echo guard
+  window.addEventListener("pagehide", () => { if (call) call.leave(); });
+})();
+</script>
+</body>
+</html>
