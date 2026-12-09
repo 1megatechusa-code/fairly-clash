@@ -87,3 +87,31 @@ button { font: inherit; cursor: pointer; }
   .controls { padding: 6px; }
   .ctl { width: 52px; height: 52px; }
 }
+
+/* Topic card + round timer */
+.showbar { display: flex; align-items: center; gap: 10px; margin: 0 4px 4px; padding: 8px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; min-height: 40px; }
+.showbar .topic-label { font-size: 11px; font-weight: 800; letter-spacing: .1em; color: var(--muted); }
+.showbar .topic-text { flex: 1; min-width: 0; font-size: 15px; font-weight: 700; line-height: 1.25; }
+.showbar .clock { font-variant-numeric: tabular-nums; font-weight: 800; font-size: 18px; padding: 2px 8px; border-radius: 8px; background: #2A2A35; }
+.showbar .clock.low { background: var(--live); color: #fff; }
+
+/* Toast */
+.toast { position: fixed; left: 50%; top: 70px; transform: translateX(-50%); z-index: 20; background: var(--text); color: var(--bg); font-weight: 700; font-size: 14px; padding: 10px 16px; border-radius: 999px; box-shadow: 0 6px 24px rgba(0,0,0,.4); }
+
+/* Producer referee */
+.section textarea { font: inherit; font-size: 16px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); color: var(--text); width: 100%; min-height: 96px; resize: vertical; }
+.section select { font: inherit; font-size: 16px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+.now { font-size: 15px; font-weight: 700; }
+.now small { display: block; color: var(--muted); font-weight: 600; font-size: 12px; margin-bottom: 2px; }
+.bigclock { font-variant-numeric: tabular-nums; font-size: 36px; font-weight: 800; }
+.bigclock.low { color: var(--live); }
+.btn.small { min-height: 44px; padding: 10px 12px; font-size: 14px; }
+.callerctl { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.callerctl .btn.a-out { border: 2px solid var(--a); } .callerctl .btn.b-out { border: 2px solid var(--b); }
+
+/* Watch page: next show + share */
+.nextshow { font-size: 14px; color: var(--muted); }
+.nextshow b { display: block; color: var(--text); font-size: 26px; font-variant-numeric: tabular-nums; margin-top: 2px; }
+.share { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+.share a, .share button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 600; }
+.overlay.gate { position: fixed; z-index: 30; background: var(--bg); }

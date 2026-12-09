@@ -78,16 +78,135 @@
       } catch (e) { return false; }
     },
 
-    // Show state (LIVE / off air, episode title) travels as Daily app messages.
-    // The producer page is the source of truth and answers "hello" from anyone who joins.
+    // Is this app message from the producer page? (Cooperative check: a determined
+    // person could fake it, but casual viewers can't change the show.)
+    fromProducer(call, ev) {
+      const p = ev && call.participants()[ev.fromId];
+      return !!p && FC.roleOf(p) === "producer";
+    },
+
+    // Show state (LIVE / off air, title, topic, round timer, next show) travels as
+    // Daily app messages. The producer page is the source of truth and answers
+    // "hello" from anyone who joins.
     listenState(call, onState) {
       call.on("app-message", (ev) => {
         const d = ev && ev.data;
-        if (d && d.type === "fc-state") onState({ live: !!d.live, title: String(d.title || FC.cfg.episodeTitle) });
+        if (!d || d.type !== "fc-state" || !FC.fromProducer(call, ev)) return;
+        const t = d.timer || {};
+        const remaining = Math.max(0, Number(t.remaining) || 0);
+        onState({
+          live: !!d.live,
+          title: String(d.title || FC.cfg.episodeTitle).slice(0, 80),
+          topic: String(d.topic || "").slice(0, 140),
+          timer: {
+            running: !!t.running,
+            remaining: remaining,
+            // Receivers count down against their own clock, so phone clocks don't need to agree.
+            endsAt: t.running ? Date.now() + remaining * 1000 : null,
+            shown: !!t.shown
+          },
+          nextShowAt: d.nextShowAt ? String(d.nextShowAt) : ""
+        });
       });
     },
     askForState(call) {
       try { call.sendAppMessage({ type: "fc-hello" }, "*"); } catch (e) {}
+    },
+
+    // ---- Topic card + round timer bar (callers and viewers) ----
+    timerLeft(timer) {
+      if (!timer) return 0;
+      if (timer.running && timer.endsAt) return Math.max(0, (timer.endsAt - Date.now()) / 1000);
+      return Math.max(0, timer.remaining || 0);
+    },
+    fmtClock(sec) {
+      const s = Math.ceil(sec);
+      return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+    },
+    mountShowBar(afterEl) {
+      const bar = document.createElement("div");
+      bar.className = "showbar hidden";
+      bar.innerHTML = '<span class="topic-label">TOPIC</span><span class="topic-text"></span><span class="clock" aria-live="off"></span>';
+      afterEl.insertAdjacentElement("afterend", bar);
+      let state = null;
+      const paint = () => {
+        const topic = state && state.topic;
+        const timerOn = state && state.timer && state.timer.shown;
+        bar.classList.toggle("hidden", !(topic || timerOn));
+        if (!state) return;
+        bar.querySelector(".topic-text").textContent = topic || "";
+        bar.querySelector(".topic-label").classList.toggle("hidden", !topic);
+        const clock = bar.querySelector(".clock");
+        clock.classList.toggle("hidden", !timerOn);
+        const left = FC.timerLeft(state.timer);
+        clock.textContent = left <= 0 && timerOn ? "TIME" : FC.fmtClock(left) + (state.timer.running ? "" : " ⏸");
+        clock.classList.toggle("low", timerOn && left <= 10);
+      };
+      setInterval(paint, 250);
+      return { update(s) { state = s; paint(); }, el: bar };
+    },
+
+    // ---- "Next show" countdown text ----
+    untilText(iso) {
+      const t = Date.parse(iso || "");
+      if (!t) return "";
+      let s = Math.floor((t - Date.now()) / 1000);
+      if (s <= 0) return "";
+      const d = Math.floor(s / 86400); s -= d * 86400;
+      const h = Math.floor(s / 3600); s -= h * 3600;
+      const m = Math.floor(s / 60); s -= m * 60;
+      if (d) return d + "d " + h + "h " + m + "m";
+      if (h) return h + "h " + m + "m " + String(s).padStart(2, "0") + "s";
+      return m + "m " + String(s).padStart(2, "0") + "s";
+    },
+    whenText(iso) {
+      const t = Date.parse(iso || "");
+      if (!t) return "";
+      return new Date(t).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    },
+
+    // ---- Passcode lock (caller and producer pages) ----
+    // Only a salted PBKDF2 hash of each passcode is in config.js, never the passcode.
+    async hashPass(pass) {
+      const enc = new TextEncoder();
+      const key = await crypto.subtle.importKey("raw", enc.encode(pass.trim().toLowerCase()), "PBKDF2", false, ["deriveBits"]);
+      const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: enc.encode(FC.cfg.passSalt || "fairly-clash"), iterations: 200000 }, key, 256);
+      return Array.from(new Uint8Array(bits)).map((b) => b.toString(16).padStart(2, "0")).join("");
+    },
+    // kind: "caller" or "producer". Resolves once the right passcode is entered
+    // (remembered on this device afterwards).
+    gate(kind) {
+      const want = kind === "producer" ? FC.cfg.producerPassHash : FC.cfg.callerPassHash;
+      const memKey = "fc-pass-" + kind;
+      if (!want) return Promise.resolve();
+      try { if (localStorage.getItem(memKey) === want) return Promise.resolve(); } catch (e) {}
+      return new Promise((resolve) => {
+        const wrap = document.createElement("div");
+        wrap.className = "overlay gate";
+        wrap.innerHTML = '<form class="card"><h1>' + (kind === "producer" ? "Producer" : "Caller") + ' passcode</h1>' +
+          '<p>This page is for the show team. Enter the passcode you were given.</p>' +
+          '<label>Passcode<input type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" required></label>' +
+          '<button class="btn primary" type="submit">Unlock</button><div class="err" role="alert"></div></form>';
+        document.body.appendChild(wrap);
+        const form = wrap.querySelector("form");
+        const input = wrap.querySelector("input");
+        const err = wrap.querySelector(".err");
+        input.focus();
+        form.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          err.textContent = "Checking…";
+          let h = "";
+          try { h = await FC.hashPass(input.value); } catch (x) { err.textContent = "This browser can't check passcodes. Use Safari or Chrome."; return; }
+          if (h === want) {
+            try { localStorage.setItem(memKey, want); } catch (x) {}
+            wrap.remove();
+            resolve();
+          } else {
+            err.textContent = "That passcode isn't right.";
+            input.select();
+          }
+        });
+      });
     },
 
     makeCall(extra) {
@@ -99,6 +218,15 @@
       const m = (e && (e.errorMsg || e.message || (e.error && e.error.msg))) || String(e || "Unknown error");
       if (/permission|NotAllowed/i.test(m)) return "Camera or microphone permission was blocked. Allow it in your browser settings and try again.";
       return m;
+    },
+
+    toast(msg) {
+      const t = document.createElement("div");
+      t.className = "toast";
+      t.setAttribute("role", "status");
+      t.textContent = msg;
+      document.body.appendChild(t);
+      setTimeout(() => t.remove(), 3500);
     },
 
     esc(s) {
