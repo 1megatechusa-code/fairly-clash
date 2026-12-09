@@ -36,15 +36,31 @@
       <p>Two callers. One screen. Live.</p>
       <div class="warn hidden" id="echoWarn"><b>You're on the call in this browser.</b> Callers shouldn't open this page: your caller screen already shows the whole show, and watching here too causes echo.</div>
       <p class="hidden" id="callerNote" style="font-size:13px">Are you one of the callers? Close this page and stay on your caller link.</p>
+      <div class="nextshow hidden js-next">Next show in<b class="js-until"></b><span class="js-when"></span></div>
       <button class="btn primary" id="watchBtn" type="button">Watch</button>
       <div class="err" id="err" role="alert"></div>
+      <div class="share" aria-label="Share the show">
+        <button type="button" class="js-share hidden">Share</button>
+        <button type="button" class="js-copy">Copy link</button>
+        <a class="js-wa" target="_blank" rel="noopener">WhatsApp</a>
+        <a class="js-x" target="_blank" rel="noopener">X</a>
+        <a class="js-fb" target="_blank" rel="noopener">Facebook</a>
+      </div>
     </div>
   </div>
 
   <div class="overlay hidden" id="offAir">
     <div class="card" style="text-align:center">
       <h1>Off air</h1>
-      <p>The show will start soon. Keep this page open; it goes live on its own.</p>
+      <div class="nextshow hidden js-next">Next show in<b class="js-until"></b><span class="js-when"></span></div>
+      <p>Keep this page open; it goes live on its own.</p>
+      <div class="share" aria-label="Share the show">
+        <button type="button" class="js-share hidden">Share</button>
+        <button type="button" class="js-copy">Copy link</button>
+        <a class="js-wa" target="_blank" rel="noopener">WhatsApp</a>
+        <a class="js-x" target="_blank" rel="noopener">X</a>
+        <a class="js-fb" target="_blank" rel="noopener">Facebook</a>
+      </div>
     </div>
   </div>
 </main>
@@ -62,6 +78,40 @@
 
   let call = null;
   let live = false;
+  let nextShowAt = cfg.nextShowAt || "";
+  const showBar = FC.mountShowBar(document.querySelector(".topbar"));
+
+  // "Next show" countdown (start screen and off-air card).
+  function paintNext() {
+    const until = FC.untilText(nextShowAt);
+    document.querySelectorAll(".js-next").forEach((el) => {
+      el.classList.toggle("hidden", !until);
+      el.querySelector(".js-until").textContent = until;
+      el.querySelector(".js-when").textContent = FC.whenText(nextShowAt);
+    });
+  }
+  paintNext();
+  setInterval(paintNext, 1000);
+
+  // Share buttons. Always share the clean watch link (never a caller link).
+  const shareUrl = location.origin + location.pathname.replace(/index\.html$/, "");
+  const shareText = "Watch " + cfg.episodeTitle + " live";
+  document.querySelectorAll(".share").forEach((box) => {
+    const u = encodeURIComponent(shareUrl), t = encodeURIComponent(shareText);
+    box.querySelector(".js-wa").href = "https://wa.me/?text=" + t + "%20" + u;
+    box.querySelector(".js-x").href = "https://x.com/intent/post?text=" + t + "&url=" + u;
+    box.querySelector(".js-fb").href = "https://www.facebook.com/sharer/sharer.php?u=" + u;
+    const nativeBtn = box.querySelector(".js-share");
+    if (navigator.share) {
+      nativeBtn.classList.remove("hidden");
+      nativeBtn.addEventListener("click", () => navigator.share({ title: cfg.episodeTitle, text: shareText, url: shareUrl }).catch(() => {}));
+    }
+    box.querySelector(".js-copy").addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(shareUrl); FC.toast("Link copied"); }
+      catch (e) { window.prompt("Copy this link:", shareUrl); }
+    });
+  });
+
   const subscribed = new Map(); // session_id -> JSON of current subscription
 
   function checkEcho() {
@@ -148,6 +198,9 @@
       FC.listenState(call, (s) => {
         live = s.live;
         $("title").textContent = s.title;
+        if (s.nextShowAt) nextShowAt = s.nextShowAt;
+        paintNext();
+        showBar.update(live ? s : null);
         render();
       });
       await call.join({ url: cfg.roomUrl, userName: "viewer", userData: { role: "viewer" }, startVideoOff: true, startAudioOff: true });

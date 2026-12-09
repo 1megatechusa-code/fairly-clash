@@ -45,6 +45,12 @@
     <div>Caller B<b id="statB">—</b></div>
     <div>Viewers<b id="statV">0</b></div>
   </div>
+  <div class="callerctl">
+    <button class="btn small a-out" id="muteA" type="button" disabled>Mute A</button>
+    <button class="btn small b-out" id="muteB" type="button" disabled>Mute B</button>
+    <button class="btn small a-out" id="removeA" type="button" disabled>Remove A</button>
+    <button class="btn small b-out" id="removeB" type="button" disabled>Remove B</button>
+  </div>
   <div class="warn hidden" id="dupWarn"></div>
 
   <section class="section">
@@ -59,9 +65,49 @@
   </section>
 
   <section class="section">
+    <h2>Topic</h2>
+    <textarea id="topicsInput" aria-label="Topics, one per line" placeholder="Topics, one per line"></textarea>
+    <div class="now"><small id="topicCount">No topic on screen</small><span id="topicNow">—</span></div>
+    <div class="row">
+      <button class="btn small" id="prevTopicBtn" type="button">Previous</button>
+      <button class="btn small primary" id="nextTopicBtn" type="button">Next topic</button>
+      <button class="btn small" id="hideTopicBtn" type="button">Hide topic</button>
+    </div>
+    <p>Callers always see the topic. Viewers see it while you're live. Next topic also resets the round timer.</p>
+  </section>
+
+  <section class="section">
+    <h2>Round timer</h2>
+    <div class="row" style="align-items:center">
+      <span class="bigclock" id="bigClock">1:30</span>
+      <label class="hidden" for="roundSel">Round length</label>
+      <select id="roundSel" aria-label="Round length">
+        <option value="30">30 sec rounds</option><option value="60">1 min rounds</option><option value="90" selected>1:30 rounds</option>
+        <option value="120">2 min rounds</option><option value="180">3 min rounds</option><option value="300">5 min rounds</option>
+      </select>
+    </div>
+    <div class="row">
+      <button class="btn small primary" id="startBtn" type="button">Start</button>
+      <button class="btn small" id="plusBtn" type="button">+30 sec</button>
+      <button class="btn small" id="resetBtn" type="button">Reset</button>
+      <button class="btn small" id="showTimerBtn" type="button">Hide timer</button>
+    </div>
+  </section>
+
+  <section class="section">
     <h2>Referee mic</h2>
     <p>Talk to both callers. Viewers hear you too while you're live.</p>
     <button class="btn" id="micBtn" type="button" disabled>Turn mic on</button>
+  </section>
+
+  <section class="section">
+    <h2>Next show</h2>
+    <p>Shown as a countdown on the watch page while you're off air.</p>
+    <label class="hidden" for="nextInput">Next show date and time</label>
+    <input id="nextInput" type="datetime-local" aria-label="Next show date and time">
+    <div class="row">
+      <button class="btn small" id="clearNextBtn" type="button">Clear</button>
+    </div>
   </section>
 
   <section class="section">
@@ -76,22 +122,75 @@
   "use strict";
   const cfg = FC.cfg;
   const $ = (id) => document.getElementById(id);
+  const unlocked = FC.gate("producer");
   let call = null;
-  const state = JSON.parse(sessionStorage.getItem("fc-show-state") || "null") || { live: false, title: cfg.episodeTitle };
-  $("titleInput").value = state.title;
+  const saved = JSON.parse(sessionStorage.getItem("fc-show-state") || "null") || {};
+  const state = Object.assign({
+    live: false,
+    title: cfg.episodeTitle,
+    topics: [],
+    topicIndex: -1,
+    topicShown: false,
+    roundSec: 90,
+    timer: { running: false, endsAt: null, remaining: 90, shown: false },
+    nextShowAt: cfg.nextShowAt || ""
+  }, saved);
+  if (state.timer.running && !state.timer.endsAt) state.timer.running = false;
 
-  function stateMsg() { return { type: "fc-state", live: state.live, title: state.title }; }
+  // ---- state + broadcast ----
+  function timerLeft() { return FC.timerLeft(state.timer); }
+  function currentTopic() { return state.topicShown ? (state.topics[state.topicIndex] || "") : ""; }
+  function stateMsg() {
+    return {
+      type: "fc-state", live: state.live, title: state.title, topic: currentTopic(),
+      timer: { running: state.timer.running, remaining: Math.round(timerLeft() * 10) / 10, shown: state.timer.shown },
+      nextShowAt: state.nextShowAt
+    };
+  }
   function broadcast(to) {
     sessionStorage.setItem("fc-show-state", JSON.stringify(state));
     if (call && call.meetingState() === "joined-meeting") {
       try { call.sendAppMessage(stateMsg(), to || "*"); } catch (e) {}
     }
+    paintControls();
+  }
+
+  function paintControls() {
     $("badge").textContent = state.live ? "LIVE" : "OFF AIR";
     $("badge").classList.toggle("live", state.live);
     $("goLiveBtn").disabled = !call || state.live;
     $("endBtn").disabled = !call || !state.live;
+    const n = state.topics.length;
+    const t = state.topics[state.topicIndex];
+    $("topicCount").textContent = state.topicShown && t ? "On screen · topic " + (state.topicIndex + 1) + " of " + n : (n ? n + " topics ready" : "Add topics above");
+    $("topicNow").textContent = state.topicShown && t ? t : "—";
+    $("prevTopicBtn").disabled = state.topicIndex <= 0;
+    $("nextTopicBtn").disabled = !n || state.topicIndex >= n - 1;
+    $("nextTopicBtn").textContent = state.topicIndex < 0 ? "Show first topic" : "Next topic";
+    $("hideTopicBtn").textContent = state.topicShown ? "Hide topic" : "Show topic";
+    $("hideTopicBtn").disabled = state.topicIndex < 0;
+    $("startBtn").textContent = state.timer.running ? "Pause" : (timerLeft() < state.roundSec && timerLeft() > 0 ? "Resume" : "Start");
+    $("showTimerBtn").textContent = state.timer.shown ? "Hide timer" : "Show timer";
+    $("roundSel").value = String(state.roundSec);
+    paintClock();
+  }
+  function paintClock() {
+    const left = timerLeft();
+    $("bigClock").textContent = left <= 0 ? "TIME" : FC.fmtClock(left);
+    $("bigClock").classList.toggle("low", left <= 10);
   }
 
+  function setTimer(running, remaining) {
+    state.timer.running = running;
+    state.timer.remaining = Math.max(0, remaining);
+    state.timer.endsAt = running ? Date.now() + state.timer.remaining * 1000 : null;
+  }
+  setInterval(() => {
+    if (state.timer.running && timerLeft() <= 0) { setTimer(false, 0); broadcast(); }
+    paintClock();
+  }, 250);
+
+  // ---- call view ----
   function describe(p) {
     if (!p) return "Not here";
     const mic = FC.trackOf(p, "audio") ? "mic on" : "muted";
@@ -116,18 +215,30 @@
     renderTile($("tileB"), b, cfg.callerBName);
     $("statA").textContent = describe(a);
     $("statB").textContent = describe(b);
+    $("muteA").disabled = !a || !FC.trackOf(a, "audio");
+    $("muteB").disabled = !b || !FC.trackOf(b, "audio");
+    $("removeA").disabled = !a;
+    $("removeB").disabled = !b;
     const all = Object.values(call.participants());
     $("statV").textContent = all.filter((p) => FC.roleOf(p) === "viewer").length;
     const dups = ["A", "B"].filter((r) => all.filter((p) => FC.roleOf(p) === r).length > 1);
     $("dupWarn").classList.toggle("hidden", !dups.length);
-    $("dupWarn").textContent = dups.length ? "More than one person has the Caller " + dups.join(" and ") + " link open. Only the first to join is shown. Ask the extra one to leave." : "";
+    $("dupWarn").textContent = dups.length ? "More than one person has the Caller " + dups.join(" and ") + " link open. Only the first to join is shown. Use Remove to drop the one on screen, or ask the extra one to leave." : "";
     FC.syncAudio(call, $("audio"), (p) => { const r = FC.roleOf(p); return r === "A" || r === "B"; });
     const micOn = call.localAudio();
     $("micBtn").textContent = micOn ? "Turn mic off" : "Turn mic on";
     $("micBtn").classList.toggle("danger", micOn);
   }
 
+  function command(seat, cmd) {
+    const p = FC.seat(call, seat);
+    if (!p) return;
+    try { call.sendAppMessage({ type: "fc-cmd", cmd: cmd, target: seat }, p.session_id); } catch (e) {}
+    FC.toast((cmd === "mute" ? "Muted " : "Removed ") + (p.user_name || "Caller " + seat));
+  }
+
   $("joinBtn").addEventListener("click", async () => {
+    await unlocked;
     $("joinBtn").disabled = true;
     $("joinBtn").textContent = "Connecting…";
     $("err").textContent = "";
@@ -140,7 +251,7 @@
       $("joinScreen").classList.add("hidden");
       $("micBtn").disabled = false;
       broadcast();
-      setInterval(() => broadcast(), 10000); // late joiners always catch up
+      setInterval(() => broadcast(), 10000); // late joiners always catch up; timers re-sync
       render();
     } catch (e) {
       $("err").textContent = FC.errorText(e);
@@ -150,6 +261,7 @@
     }
   });
 
+  // ---- show ----
   $("goLiveBtn").addEventListener("click", () => {
     if (!confirm("Go live? Viewers will see and hear both callers.")) return;
     state.live = true; broadcast();
@@ -158,10 +270,66 @@
     if (!confirm("End the show? Viewers will see Off air.")) return;
     state.live = false; broadcast();
   });
+  $("titleInput").value = state.title;
   $("titleInput").addEventListener("change", () => {
     state.title = $("titleInput").value.trim() || cfg.episodeTitle; broadcast();
   });
+
+  // ---- callers ----
+  $("muteA").addEventListener("click", () => command("A", "mute"));
+  $("muteB").addEventListener("click", () => command("B", "mute"));
+  $("removeA").addEventListener("click", () => { if (confirm("Remove Caller A from the show?")) command("A", "remove"); });
+  $("removeB").addEventListener("click", () => { if (confirm("Remove Caller B from the show?")) command("B", "remove"); });
+
+  // ---- topics ----
+  $("topicsInput").value = state.topics.join("\n");
+  $("topicsInput").addEventListener("input", () => {
+    state.topics = $("topicsInput").value.split("\n").map((t) => t.trim()).filter(Boolean).slice(0, 100);
+    if (state.topicIndex >= state.topics.length) state.topicIndex = state.topics.length - 1;
+    broadcast();
+  });
+  function goTopic(i) {
+    state.topicIndex = i;
+    state.topicShown = true;
+    setTimer(false, state.roundSec);
+    broadcast();
+  }
+  $("nextTopicBtn").addEventListener("click", () => goTopic(state.topicIndex + 1));
+  $("prevTopicBtn").addEventListener("click", () => goTopic(state.topicIndex - 1));
+  $("hideTopicBtn").addEventListener("click", () => { state.topicShown = !state.topicShown; broadcast(); });
+
+  // ---- timer ----
+  $("startBtn").addEventListener("click", () => {
+    if (state.timer.running) setTimer(false, timerLeft());
+    else { setTimer(true, timerLeft() > 0 ? timerLeft() : state.roundSec); state.timer.shown = true; }
+    broadcast();
+  });
+  $("plusBtn").addEventListener("click", () => { setTimer(state.timer.running, timerLeft() + 30); broadcast(); });
+  $("resetBtn").addEventListener("click", () => { setTimer(false, state.roundSec); broadcast(); });
+  $("showTimerBtn").addEventListener("click", () => { state.timer.shown = !state.timer.shown; broadcast(); });
+  $("roundSel").addEventListener("change", () => {
+    state.roundSec = Number($("roundSel").value) || 90;
+    if (!state.timer.running) setTimer(false, state.roundSec);
+    broadcast();
+  });
+
+  // ---- next show ----
+  function toLocalInput(iso) {
+    const t = Date.parse(iso || "");
+    if (!t) return "";
+    const d = new Date(t - new Date(t).getTimezoneOffset() * 60000);
+    return d.toISOString().slice(0, 16);
+  }
+  $("nextInput").value = toLocalInput(state.nextShowAt);
+  $("nextInput").addEventListener("change", () => {
+    const t = Date.parse($("nextInput").value); // datetime-local is read as this device's local time
+    state.nextShowAt = t ? new Date(t).toISOString() : "";
+    broadcast();
+  });
+  $("clearNextBtn").addEventListener("click", () => { $("nextInput").value = ""; state.nextShowAt = ""; broadcast(); });
+
   $("micBtn").addEventListener("click", () => { call.setLocalAudio(!call.localAudio()); render(); });
+  paintControls();
   window.addEventListener("pagehide", () => { if (call) call.leave(); });
 })();
 </script>

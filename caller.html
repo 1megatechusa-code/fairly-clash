@@ -48,8 +48,8 @@
 
   <div class="overlay hidden" id="leftScreen">
     <div class="card">
-      <h1>You left the show</h1>
-      <p>You can rejoin at any time.</p>
+      <h1 id="leftTitle">You left the show</h1>
+      <p id="leftText">You can rejoin at any time.</p>
       <button class="btn primary" id="rejoinBtn" type="button">Rejoin</button>
     </div>
   </div>
@@ -97,6 +97,9 @@
   let call = null;
   let stopHeartbeat = null;
   let usingFront = true;
+  let removed = false;
+  const unlocked = FC.gate("caller");
+  const showBar = FC.mountShowBar(document.querySelector(".topbar"));
 
   function renderTile(tile, p, fallbackName) {
     const video = tile.querySelector("video");
@@ -126,6 +129,8 @@
   }
 
   async function join() {
+    await unlocked;
+    removed = false;
     const name = $("nameInput").value.trim().slice(0, 24) || ("Caller " + me);
     localStorage.setItem("fc-name-" + me, name);
     $("joinBtn").disabled = true;
@@ -138,11 +143,29 @@
         $("badge").textContent = s.live ? "LIVE" : "OFF AIR";
         $("badge").classList.toggle("live", s.live);
         $("title").textContent = s.title;
+        showBar.update(s);
+      });
+      // Producer commands (mute / remove). Only obeyed when sent by the producer page.
+      call.on("app-message", (ev) => {
+        const d = ev && ev.data;
+        if (!d || d.type !== "fc-cmd" || d.target !== me || !FC.fromProducer(call, ev)) return;
+        if (d.cmd === "mute") {
+          call.setLocalAudio(false);
+          render();
+          FC.toast("The producer muted you. Tap Unmute when it's your turn.");
+        } else if (d.cmd === "remove") {
+          removed = true;
+          call.leave();
+        }
       });
       call.on("left-meeting", () => {
         if (stopHeartbeat) stopHeartbeat();
         $("controls").classList.add("hidden");
+        $("leftTitle").textContent = removed ? "The producer ended your call" : "You left the show";
+        $("leftText").textContent = removed ? "Thanks for calling in. If this was a mistake, contact the producer." : "You can rejoin at any time.";
+        $("rejoinBtn").classList.toggle("hidden", removed);
         $("leftScreen").classList.remove("hidden");
+        showBar.update(null);
       });
       call.on("error", (e) => { $("joinErr").textContent = FC.errorText(e); });
       await call.join({ url: cfg.roomUrl, userName: name, userData: { role: me } });
